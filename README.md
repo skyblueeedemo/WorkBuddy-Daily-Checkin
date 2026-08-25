@@ -24,27 +24,29 @@
 
 ## 快速开始
 
-### 方式一：直接使用 exe（推荐）
-
-```
-dist/
-├── WorkBuddy签到.exe    ← 日常签到
-└── WorkBuddy校准.exe    ← 首次校准
-```
-
-1. 打开 WorkBuddy
-2. 双击 `WorkBuddy校准.exe`，按提示完成坐标校准
-3. 之后双击 `WorkBuddy签到.exe` 即可自动领取
-
-### 方式二：源码运行
+### 1. 搭建环境
 
 ```bash
-setup.bat          # 首次运行：创建虚拟环境 + 安装依赖（只需一次）
-teach.bat          # 首次校准
-run_checkin.bat    # 手动签到
+git clone https://github.com/skyblueeedemo/WorkBuddy-Daily-Checkin.git
+cd WorkBuddy-Daily-Checkin
+setup.bat          # 创建虚拟环境 + 安装依赖（只需一次）
 ```
 
-### 设置每日自动签到
+### 2. 校准坐标
+
+打开 WorkBuddy，然后运行：
+
+```bash
+teach.bat          # 按提示把鼠标移到头像/加油站/领取按钮，各按一次回车
+```
+
+### 3. 签到
+
+```bash
+run_checkin.bat    # 手动签到（测试是否正常）
+```
+
+### 4. 设置每日自动签到（可选）
 
 ```bash
 # 右键以管理员身份运行
@@ -52,6 +54,14 @@ install_task.bat
 ```
 
 注册每天 09:00 自动签到（需保持电脑解锁状态）。
+
+### 构建 exe（可选，用于分发到其他电脑）
+
+```bash
+scripts\build_exe.bat
+```
+
+产物在 `dist/`，其他电脑双击 exe 即用，无需 Python 环境。
 
 ## 项目结构
 
