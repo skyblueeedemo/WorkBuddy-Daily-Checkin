@@ -1,0 +1,18 @@
+# Virtual environment
+.venv/
+
+# Runtime data (generated at runtime)
+data/
+
+# Build artifacts
+build/
+dist/
+*.spec
+
+# Python cache
+__pycache__/
+*.pyc
+
+# IDE
+.vscode/
+.idea/

@@ -1,0 +1,22 @@
+# WorkBuddy Daily Checkin - Dependencies
+# ============================================================
+# Core (required):
+#   - pyautogui         Mouse/keyboard simulation
+#   - pygetwindow       Window management
+#   - Pillow            Screenshot capture, image processing
+#   - numpy             Array operations for OCR
+#
+# OCR backend (pick one, both optional for calibration-only flow):
+#   - winrt             Windows native OCR (Win10/11, zero download)
+#                       Requires Python <= 3.11
+#   - rapidocr-onnxruntime  Cross-platform OCR fallback (larger package)
+# ============================================================
+
+pyautogui
+pygetwindow
+Pillow
+numpy
+
+# OCR backend - uncomment ONE of the following:
+# winrt                      # Python 3.8-3.11 only
+# rapidocr-onnxruntime       # Any Python version, larger package
