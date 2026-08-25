@@ -48,6 +48,20 @@ run_checkin.bat    # 手动签到（测试是否正常）
 
 ### 4. 设置每日自动签到（可选）
 
+#### 方案 A：WorkBuddy 自动化（推荐）
+
+WorkBuddy 自己养自己 —— 用 WorkBuddy 的自动化功能定时执行签到 exe：
+
+1. 先构建 exe：`scripts\build_exe.bat`
+2. 在 WorkBuddy 中设置自动化任务：
+   - 触发：每天 09:00
+   - 动作：执行 `dist\WorkBuddy签到.exe`
+3. 完成。WorkBuddy 常驻即可，每天自动领积分
+
+> 优势：不需要管理员权限、不需要 Windows 任务计划程序、配置在 WorkBuddy 内完成
+
+#### 方案 B：Windows 任务计划程序
+
 ```bash
 # 右键以管理员身份运行
 install_task.bat

@@ -124,7 +124,25 @@ scripts\build_exe.bat    # 需先运行 setup.bat 创建虚拟环境
 
 账号昵称不同**不影响**——校准后走纯坐标点击，不读取昵称。
 
-## Windows 任务计划程序配置
+## 自动签到方案
+
+### 方案 A：WorkBuddy 自动化（推荐）
+
+WorkBuddy 自己养自己 —— 利用 WorkBuddy 内置的自动化功能，定时执行签到 exe：
+
+1. 先构建 exe：运行 `scripts\build_exe.bat`
+2. 在 WorkBuddy 中创建自动化任务：
+   - 触发条件：每天 09:00
+   - 执行动作：运行 `dist\WorkBuddy签到.exe`
+3. WorkBuddy 常驻即可，每天自动领积分
+
+优势：
+- 不需要管理员权限
+- 不需要 Windows 任务计划程序
+- 配置在 WorkBuddy 内完成，更统一
+- WorkBuddy 本来就要常驻，不额外占资源
+
+### 方案 B：Windows 任务计划程序
 
 `install_task.bat`（右键**管理员**运行）一键注册每天 09:00 自动跑。
 
