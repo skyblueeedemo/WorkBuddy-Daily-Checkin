@@ -28,7 +28,7 @@
 
 ### 方式一：下载安装包（推荐，免装 Python）
 
-1. 打开仓库 [Releases](https://github.com/SkyblueeeLabs/WorkBuddy-Daily-Checkin/releases) 页面，下载最新版本的 `WorkBuddy签到.zip`
+1. 打开仓库 [Releases](https://github.com/SkyblueeeLabs/WorkBuddy-Daily-Checkin/releases) 页面，下载最新版本的 `WorkBuddy.zip`
 2. 解压到任意普通文件夹（**不要**放 `Program Files` 等需要管理员权限的目录 —— exe 要向同目录的 `data/` 写日志）
 3. 打开 WorkBuddy 客户端，双击 `WorkBuddy校准.exe`，按提示把鼠标依次移到 **头像 → 回车**、**Buddy 加油站 → 回车**、**领取按钮 → 回车**（左下角若弹"新版本就绪"，移到它的 × 处回车，没有就输入 `skip`）
 4. 校准完成，之后每天双击 `WorkBuddy签到.exe` 即可自动领取
