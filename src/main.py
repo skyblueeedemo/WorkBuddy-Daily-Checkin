@@ -32,6 +32,7 @@ import pygetwindow as gw
 from PIL import Image, ImageGrab
 import numpy as np
 import asyncio  # 模块级导入：_await_winrt（模块级函数）需要 asyncio，不能只在 _ocr_windows 内 import
+import threading  # notify 非阻塞弹窗需要独立线程兜底
 
 # 关闭 PyAutoGUI 防故障安全机制（fail-safe）。
 # 该脚本是无人值守的日常自动化，运行过程中鼠标会经过屏幕角落，
@@ -73,6 +74,12 @@ CONFIG = {
     # Buddy 加油站签到弹窗 ROI（屏幕百分比 x,y,w,h）——无校准时回退用。
     # 居中、较小范围，避免把两侧对话文字框进去做 OCR（会误判"已领"）
     "sign_roi": (0.32, 0.30, 0.36, 0.44),
+
+    # 「立即领取」按钮所在【屏幕】区域（百分比 x,y,w,h）——聚焦 ROI 让 OCR 能读清按钮文字。
+    # 根因修复（2026-08-31 失败）：原逻辑对【整窗】做 OCR 找"领取"按钮，整窗缩到 800px 后
+    # 左下角小按钮文字被压到 ~18px 高，Windows 原生 OCR 经常漏读 → 落到 already_suspect 误判已领
+    # 或直接 ERROR。改为只截左下角小区域，按钮文字保持原生分辨率（不缩放），识别率大幅提升。
+    "sign_btn_roi": (0.0, 0.80, 0.18, 0.20),
 
     # 识别失败重试次数
     "retries": 3,
@@ -255,6 +262,10 @@ def pct_to_px(box):
 def grab_roi(box):
     x, y, w, h = pct_to_px(box)
     x, y = max(0, x), max(0, y)
+    # 钳制右/下边界到屏幕尺寸，避免 ImageGrab 越界抛 OSError（多屏/窗口未渲染时易触发）
+    sw, sh = pyautogui.size()
+    w = max(1, min(x + w, sw) - x)
+    h = max(1, min(y + h, sh) - y)
     img = ImageGrab.grab(bbox=(x, y, x + w, y + h))
     return img, (x, y)
 
@@ -262,6 +273,10 @@ def grab_roi(box):
 def grab_roi_px(box):
     x, y, w, h = [int(v) for v in box]
     x, y = max(0, x), max(0, y)
+    # 钳制右/下边界到屏幕尺寸，避免 ImageGrab 越界抛 OSError（多屏/窗口未渲染时易触发）
+    sw, sh = pyautogui.size()
+    w = max(1, min(x + w, sw) - x)
+    h = max(1, min(y + h, sh) - y)
     img = ImageGrab.grab(bbox=(x, y, x + w, y + h))
     return img, (x, y)
 
@@ -298,7 +313,7 @@ def dump_ocr(texts, label=""):
         return
     log.info("[DEBUG OCR %s] 共识别 %d 条:", label, len(texts))
     for box, text, score in texts:
-        log.info("[DEBUG OCR]   %.3f  %s", score, text)
+        log.info("[DEBUG OCR]   %s  %s", score, text)
 
 
 def find_keyword(texts, keywords, roi_origin):
@@ -315,6 +330,62 @@ def find_keyword(texts, keywords, roi_origin):
                 if best is None or score > best[3]:
                     best = (cx, cy, text, score)
     return best
+
+
+def find_claim_button(texts, roi_origin):
+    """在签到卡面 OCR 结果中精准定位【立即领取】按钮，严格排除干扰文案：
+      - 累计领取：累计积分统计，不是可点击按钮
+      - 已领取 / 今日已领 / 今日已领取：已领状态文字，不是按钮
+    只返回真正的领取动作按钮坐标 (cx, cy, text, score)，找不到返回 None。
+    这样三种文案被明确区分：领取(按钮) / 累计领取(统计) / 今日已领(状态)。
+    ⚠️ 不能直接用子串 "领取" 去全文匹配——「累计领取」同样含 "领取"，
+       会误命中统计文案而非按钮（2026-09-01 实测误点失败根因）。"""
+    cands = []
+    for box, text, score in texts:
+        t = text.replace(" ", "")
+        if "领取" not in t:
+            continue
+        # 排除非按钮文本（累计统计 / 已领状态）
+        if "累计" in t or "已领" in t or "今日已领" in t:
+            log.debug("跳过非按钮文案: %r", text)
+            continue
+        xs = [p[0] for p in box]
+        ys = [p[1] for p in box]
+        cx = (min(xs) + max(xs)) / 2 + roi_origin[0]
+        cy = (min(ys) + max(ys)) / 2 + roi_origin[1]
+        # 含「立即」优先（真正的「立即领取」按钮）；纯「领取」兜底（OCR 拆词时）
+        prio = 0 if "立即" in t else 1
+        cands.append((prio, -score, cx, cy, text))
+    if not cands:
+        return None
+    # 先按优先级（立即领取 > 纯领取），再按置信度
+    cands.sort(key=lambda c: (c[0], c[1]))
+    _, _, cx, cy, text = cands[0]
+    return (cx, cy, text, 1.0)
+
+
+# 已领状态判断用的兜底关键字集合（见 _is_already_claimed）。
+# 「已领」是已领状态的最强单一标志：未领按钮是「立即领取」(不含「已领」)，
+# 卡面统计是「累计领取」(不含「已领」)，二者都不含「已领」，故「已领」专指已领标签。
+ALREADY_KW = ["已领", "今日已领", "已领取", "今日已领取"]
+
+
+def _homoglyph_norm(s):
+    """OCR 常见形近字归一化，提升状态识别鲁棒性。
+    最主要混淆：「已」(已领/今日已领) 常被误读为「己」或「巳」；
+    归一化后再做子串匹配，避免把「今日己领」漏判为未领。"""
+    rep = {"己": "已", "巳": "已"}
+    for a, b in rep.items():
+        s = s.replace(a, b)
+    return s
+
+
+def _is_already_claimed(texts):
+    """在 OCR 结果中判断是否处于「今日已领」状态。
+    用形近字归一化 + 兜底关键字「已领」(已领/今日已领/已领取 均含「已领」)，
+    对 OCR 形近字错误（如「今日己领」）也鲁棒。返回 True/False。"""
+    norm = _homoglyph_norm(" ".join(t[1] for t in texts).replace(" ", ""))
+    return any(k in norm for k in ALREADY_KW)
 
 
 def click_at(cx, cy):
@@ -406,10 +477,24 @@ def _match_template_region(img_gray, tpl_gray, x0, y0, x1, y1, threshold=0.5):
 _NOTIFY_SOUND = {64: 0x40, 48: 0x30, 16: 0x10}
 
 
+def _notify_blocking(title, message, icon_type):
+    """在独立线程里跑阻塞式 MessageBoxW，避免无人值守时卡住主流程。"""
+    try:
+        ctypes.windll.user32.MessageBoxW(0, message, title, icon_type)
+    except Exception as e:
+        log.warning("弹窗通知失败: %s", e)
+
+
 def notify(title, message, icon_type=64):
-    """弹出 Windows 原生 MessageBox 通知（不依赖额外包）
+    """弹出 Windows 原生通知（不依赖额外包）
     icon_type: 64=信息(i)/ℹ️  | 48=感叹号(!)/⚠️ | 16=错误(x)/❌
     同时播放与图标匹配的系统提示音，便于无人值守时听声辨状态。
+
+    ⚠️ 关键：无人值守（任务计划/自动化）场景下必须【非阻塞】——原实现直接调阻塞式
+    MessageBoxW 等待用户点「确定」，无人值守时没人点，进程会一直挂到外部 timeout 强杀
+    （EXIT_CODE=124），既误报失败、又可能在用户不知情时弹窗。
+    策略：优先用 MessageBoxTimeoutW（指定毫秒后自动消失）；该 API 个别 Windows 版本未导出
+    时，退回 daemon 线程里跑阻塞弹窗（主线程立即返回、进程可正常退出，不 join）。
     """
     try:
         sound = _NOTIFY_SOUND.get(icon_type, 0x40)
@@ -417,11 +502,21 @@ def notify(title, message, icon_type=64):
     except Exception:
         pass
     try:
-        ctypes.windll.user32.MessageBoxW(
-            0, message, title, icon_type | 0x00000000  # MB_OK
+        # MessageBoxTimeoutW(hwnd, text, title, type, wLanguageId, dwMilliseconds)
+        # 参数 5 为语言 ID（0=系统默认），参数 6 为自动消失毫秒数（6000ms）。
+        ctypes.windll.user32.MessageBoxTimeoutW(
+            0, message, title, icon_type, 0, 6000
         )
-    except Exception as e:
-        log.warning("弹窗通知失败: %s", e)
+    except Exception:
+        # 极少数版本未导出 MessageBoxTimeoutW → 退回独立线程的阻塞弹窗（daemon，不 join）
+        try:
+            t = threading.Thread(
+                target=_notify_blocking, args=(title, message, icon_type),
+                daemon=True,
+            )
+            t.start()
+        except Exception as e:
+            log.warning("弹窗通知失败: %s", e)
 
 
 def notify_success():
@@ -700,11 +795,20 @@ def dismiss_update_popup():
                 ay = (win.bottom - int(calib["popup_close_dy_bottom"])) - origin[1]
                 m = _match_template_region(
                     img.convert("L"), tpl,
-                    max(0, int(ax) - 110), max(0, int(ay) - 110),
-                    min(img.width, int(ax) + 110), min(img.height, int(ay) + 110),
-                    threshold=0.5)
+                    max(0, int(ax) - 60), max(0, int(ay) - 60),
+                    min(img.width, int(ax) + 60), min(img.height, int(ay) + 60),
+                    threshold=0.6)
                 if m:
-                    return True, (m[0] + origin[0], m[1] + origin[1])
+                    hx, hy = m[0] + origin[0], m[1] + origin[1]
+                    # 命中位置必须贴近校准 × 点，否则视为误报
+                    # （左下角其它图标/文字也会与 × 模板撞形，搜索半径过大时会被误命中，
+                    #  导致「弹窗已关却被误判仍在」→ 流程卡死在点头像之前）
+                    cx0 = win.left + int(calib["popup_close_dx_left"])
+                    cy0 = win.bottom - int(calib["popup_close_dy_bottom"])
+                    if abs(hx - cx0) <= 60 and abs(hy - cy0) <= 60:
+                        return True, (hx, hy)
+                    log.debug("× 模板命中(%d,%d)偏离校准点(%.0f,%.0f)过远，视为误报",
+                              hx, hy, cx0, cy0)
             except Exception as e:
                 log.debug("模板匹配异常(回退OCR): %s", e)
         # OCR 兜底
@@ -848,6 +952,41 @@ def locate_avatar(win, calib):
     ox = CONFIG.get("avatar_offset_x", 36)
     oy = CONFIG.get("avatar_offset_y", 46)
     return ox, H - oy
+
+
+def _grab_avatar_region(win):
+    """截取头像所在的左下侧边栏区域（用于菜单弹出检测）。"""
+    W, H = pyautogui.size()
+    region = (0, int(H * 0.55), int(W * 0.30), int(H * 0.45))
+    return grab_roi_px(region)
+
+
+def _avatar_menu_opened(win, img=None, origin=None):
+    """点击头像后，侧边栏应弹出用户菜单。用 OCR 检测已知菜单项作为『菜单已开』正信号。"""
+    if img is None:
+        try:
+            img, origin = _grab_avatar_region(win)
+        except Exception:
+            return False
+    try:
+        texts = ocr_text(img)
+        full = " ".join(t[1] for t in texts).replace(" ", "")
+        menu_kw = ["加油站", "设置", "退出", "个人中心", "账号"]
+        if any(k in full for k in menu_kw):
+            return True
+    except Exception as e:
+        log.debug("菜单 OCR 异常: %s", e)
+    return False
+
+
+def _region_changed(img_a, img_b, thr=0.003):
+    """两图灰度差异像素占比是否超过阈值（检测头像点击是否产生可见变化）。"""
+    import numpy as np
+    a = np.asarray(img_a.convert("L"), dtype=np.float32)
+    b = np.asarray(img_b.convert("L"), dtype=np.float32)
+    h = min(a.shape[0], b.shape[0]); w = min(a.shape[1], b.shape[1])
+    a = a[:h, :w]; b = b[:h, :w]
+    return (np.abs(a - b) > 30).mean() > thr
 
 
 def click_avatar(win, calib):
@@ -1013,14 +1152,33 @@ def main():
             notify_already()
             return
 
-        # Step1: 点击头像
+        # Step1: 点击头像（含菜单弹出验证 + 安全重试）
         if win is not None:
             ax, ay = click_avatar(win, calib)
+            time.sleep(1.0)
+            snap = _grab_avatar_region(win)
+            for _ in range(2):
+                if _avatar_menu_opened(win, *snap):
+                    log.info("头像菜单已弹出 ✅")
+                    break
+                # 仅当首击后画面无变化（菜单确实未开）才重击；
+                # 若画面已变但 OCR 漏读菜单项，多半菜单已开，保守不再重击以免误关
+                cur = _grab_avatar_region(win)
+                if _region_changed(snap[0], cur[0]):
+                    log.info("头像点击后画面已发生变化，判定菜单已弹出（OCR 漏读关键词），不重击 ✅")
+                    break
+                log.warning("头像点击后菜单未弹出（画面无变化），重试点击头像")
+                click_avatar(win, calib)
+                time.sleep(1.0)
+                snap = cur
+            if CONFIG.get("debug"):
+                dbg, _ = _grab_avatar_region(win)
+                save_debug(dbg, "avatar_menu_check.png")
         else:
             W, H = pyautogui.size()
             ax, ay = CONFIG["avatar_center"][0] * W, CONFIG["avatar_center"][1] * H
             click_at(ax, ay)
-        time.sleep(1.0)
+            time.sleep(1.0)
 
         # Step2: 点击 Buddy 加油站
         if have_calib and win is not None:
@@ -1063,8 +1221,7 @@ def main():
         #  ① 已领判定与点击互斥——只读 OCR，不再「兜底点校准坐标」，避免已领误点卡面；
         #  ② 点击领取后复核只认成功标志（今日已领/已领取/领取成功），不盲报；
         #  ③ OCR 偶发漏读时靠重试 + 卡面佐证缓解，把「已领却报失败」压到最低。
-        already_kw = ["今日已领", "已领取", "今日已领取"]
-        sign_kw = ["领取"]
+        already_kw = ALREADY_KW
         # 卡面佐证：命中说明签到窗口确实打开了，此时若既无"今日已领"也无"领取"按钮，
         # 高概率是 OCR 把"今日已领"漏读了（已领状态本就没有"领取"按钮）。
         sign_window_kw = ["每日可领", "Buddy加油站", "通用积分", "签到", "连登", "积分余额"]
@@ -1076,6 +1233,9 @@ def main():
         else:
             full_roi = pct_to_px(CONFIG["sign_roi"])
 
+        # 「领取」按钮聚焦 ROI（屏幕坐标，左下角）——OCR 在小区域上读得清按钮文字
+        sign_btn_roi = pct_to_px(CONFIG["sign_btn_roi"])
+
         for attempt in range(3):
             img, origin = grab_roi_px(full_roi)
             if CONFIG.get("debug"):
@@ -1085,7 +1245,9 @@ def main():
                 dump_ocr(texts, "sign")
             full = " ".join([t[1] for t in texts])
             last_full = full
-            full_norm = full.replace(" ", "")  # OCR 常在汉字间插空格，比对前归一化
+            # OCR 常在汉字间插空格，比对前归一化；并用形近字归一化（已/己/巳）兜底，
+            # 否则「今日己领」这类 OCR 误读会被漏判为未领。
+            full_norm = _homoglyph_norm(full.replace(" ", ""))
 
             # 【新增】OCR 空返回检测：截图非空白但 OCR 读不到任何文字 → 多为引擎瞬时空闲/超时
             # 此时不应立刻走"未识别到领取"分支，而是等久一点重试
@@ -1102,9 +1264,40 @@ def main():
                 done = True
                 break
 
-            # 状态 B：有「领取」按钮（未领）→ 点击并复核
-            # 注意：只有确实看到"领取"字样才点；已领场景无此按钮，不会进入点击分支
-            clicked = ocr_click_px(full_roi, sign_kw, "领取按钮")
+            # 状态 B：在【左下角聚焦 ROI】中识别「立即领取」按钮（未领）→ 点击并复核
+            # 关键：用 find_claim_button 严格区分三种文案——
+            #   「领取」(按钮) / 「累计领取」(统计) / 「今日已领」(状态)，
+            #   绝不能用子串 "领取" 去匹配（会误命中「累计领取」统计文案，点错位置）。
+            # 用聚焦 ROI 而非整窗 OCR，是 2026-08-31 失败的根因修复（见 sign_btn_roi 注释）。
+            btn = None
+            already_in_roi = False
+            for _i in range(CONFIG["retries"]):
+                bimg, borigin = grab_roi_px(sign_btn_roi)
+                btexts = ocr_text(bimg)
+                if CONFIG.get("debug"):
+                    save_debug(bimg, "领取按钮_try%d.png" % (_i + 1))
+                    dump_ocr(btexts, "领取按钮")
+                btn = find_claim_button(btexts, borigin)
+                if btn:
+                    break
+                # 聚焦 ROI 内没找到「立即领取」按钮，但若出现「已领/今日已领」(已领状态标签，
+                # 位于按钮原位) → 说明今日已领。该 ROI 是小区域、OCR 读得更准，可补全身 OCR 的漏判。
+                if _is_already_claimed(btexts):
+                    already_in_roi = True
+                    break
+                log.warning("[领取按钮] 第%d次未在聚焦 ROI 命中「立即领取」按钮（已排除累计/已领文案），重试", _i + 1)
+                time.sleep(0.8)
+            if already_in_roi:
+                log.info("聚焦 ROI 识别到「今日已领」→ 今日已领，无需重复操作 ✅")
+                notify_already()
+                done = True
+                break
+            clicked = False
+            if btn:
+                cx, cy, text, _ = btn
+                log.info("[领取按钮] 命中 '%s' 坐标(%.0f,%.0f)", text, cx, cy)
+                click_at(cx, cy)
+                clicked = True
             if clicked:
                 # 复核改用【卡面像素差异】（OCR 对此卡面不可靠，常返回 0 行）：
                 # 点「领取」后卡面会从「立即领取」按钮切换为「今日已领」，按钮区域像素剧变。
