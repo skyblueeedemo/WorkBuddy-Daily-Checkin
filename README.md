@@ -55,10 +55,16 @@ scripts\build_exe.bat      # 打包，产物在 dist/
 WorkBuddy 自己养自己 —— 用 WorkBuddy 的自动化功能定时执行签到 exe：
 
 1. 已有 `dist\WorkBuddy签到.exe`（方式一下载 / 方式二构建均可）
-2. 在 WorkBuddy 中设置自动化任务：
-   - 触发：每天 09:00
-   - 动作：执行 `dist\WorkBuddy签到.exe`
-3. 完成。WorkBuddy 常驻即可，每天自动领积分
+2. 在 WorkBuddy 中创建自动化任务：
+   - **名称**：自动签到
+   - **提示词**：`执行 C:\你的路径\WorkBuddy-Daily-Checkin\dist\WorkBuddy签到.exe`
+   - **模型**：选择任意可用模型即可（截图示例为 `Hy4 preview`，免费模型也够用）
+   - **触发**：每天 09:00（或自定义时间）
+3. 保存并启用。WorkBuddy 常驻即可，每天自动领积分
+
+配置示例：
+
+![WorkBuddy 自动化任务配置示例](doc/imgs/1788243988285.png)
 
 > 优势：不需要管理员权限、不需要 Windows 任务计划程序、配置在 WorkBuddy 内完成
 
@@ -71,6 +77,16 @@ install_task.bat
 
 注册每天 09:00 自动签到（需保持电脑解锁状态）。
 
+## 执行失败怎么办
+
+如果某天 `WorkBuddy签到.exe` 因弹窗遮挡、OCR 偶发异常等原因失败，而你又是通过 **方案 A（WorkBuddy 自动化）** 调用的，AI 助手会读取退出码和日志，直接手动把剩余步骤点完，直到出现「签到已完成 ✅」：
+
+![失败恢复示例：AI 兜底完成签到](doc/imgs/1788243840236.png)
+
+这正是推荐把 exe 挂在 WorkBuddy 自动化里的原因：脚本自身有兜底，AI 还能再兜底一次。
+
+> 注：若长期失败，建议运行 `WorkBuddy校准.exe` 重新生成 `data/calib.json`，或从源码重新构建 exe 确保 OCR 依赖已正确打包。
+
 ## 项目结构
 
 ```
@@ -81,7 +97,8 @@ WorkBuddy-Daily-Checkin/
 ├── scripts/
 │   └── build_exe.bat           # 打包 exe
 ├── doc/
-│   └── usage-guide.md          # 详细使用指南
+│   ├── usage-guide.md          # 详细使用指南
+│   └── imgs/                   # README 配图
 ├── setup.bat                   # 环境搭建（首次运行）
 ├── install_task.bat            # 注册定时任务
 ├── teach.bat                   # 校准启动器
