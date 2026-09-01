@@ -16,7 +16,7 @@
 
 ## 特性
 
-- **轻量** — 去掉 OpenCV（40MB+），仅用 Pillow + Windows 原生 OCR
+- **轻量** — 去掉 OpenCV，仅用 Pillow + 本地离线 OCR（Win10/11 优先系统 winrt，否则 RapidOCR 兜底，均不上传数据）
 - **零联网** — OCR 全本地推理，不上传任何数据
 - **校准一次** — 跑一次校准后全走坐标点击，不依赖 OCR，最快最稳
 - **自包含** — 打包成单文件 exe，其他电脑免装 Python、免联网
@@ -24,35 +24,37 @@
 
 ## 快速开始
 
-### 1. 搭建环境
+> 只想用、不想折腾环境？直接走 **方式一（下载安装包）**，解压即用；开发者或要改代码才需要方式二。
+
+### 方式一：下载安装包（推荐，免装 Python）
+
+1. 打开仓库 [Releases](https://github.com/SkyblueeeLabs/WorkBuddy-Daily-Checkin/releases) 页面，下载最新版本的 `WorkBuddy签到.zip`
+2. 解压到任意普通文件夹（**不要**放 `Program Files` 等需要管理员权限的目录 —— exe 要向同目录的 `data/` 写日志）
+3. 打开 WorkBuddy 客户端，双击 `WorkBuddy校准.exe`，按提示把鼠标依次移到 **头像 → 回车**、**Buddy 加油站 → 回车**、**领取按钮 → 回车**（左下角若弹"新版本就绪"，移到它的 × 处回车，没有就输入 `skip`）
+4. 校准完成，之后每天双击 `WorkBuddy签到.exe` 即可自动领取
+
+> 跨电脑：复制解压后的整个文件夹即可；若分辨率/缩放/DPI 不同，重跑一次 `WorkBuddy校准.exe` 重新校准。
+
+### 方式二：从源码自行构建 exe（开发者）
+
+需要 Git 和 Python 3.11（winrt 仅支持 ≤3.11；用 3.13 会自动切换 RapidOCR 兜底后端，打包体积更大）：
 
 ```bash
-git clone https://github.com/skyblueeedemo/WorkBuddy-Daily-Checkin.git
+git clone https://github.com/SkyblueeeLabs/WorkBuddy-Daily-Checkin.git
 cd WorkBuddy-Daily-Checkin
-setup.bat          # 创建虚拟环境 + 安装依赖（只需一次）
+setup.bat                  # 创建 .venv 虚拟环境 + 安装依赖（只需一次）
+scripts\build_exe.bat      # 打包，产物在 dist/
 ```
 
-### 2. 校准坐标
+`dist/` 下得到 `WorkBuddy签到.exe` 与 `WorkBuddy校准.exe`，**使用方式与方式一完全一致**（在解压/构建出的目录里双击运行即可）。
 
-打开 WorkBuddy，然后运行：
-
-```bash
-teach.bat          # 按提示把鼠标移到头像/加油站/领取按钮，各按一次回车
-```
-
-### 3. 签到
-
-```bash
-run_checkin.bat    # 手动签到（测试是否正常）
-```
-
-### 4. 设置每日自动签到（可选）
+### 设置每日自动签到（可选）
 
 #### 方案 A：WorkBuddy 自动化（推荐）
 
 WorkBuddy 自己养自己 —— 用 WorkBuddy 的自动化功能定时执行签到 exe：
 
-1. 先构建 exe：`scripts\build_exe.bat`
+1. 已有 `dist\WorkBuddy签到.exe`（方式一下载 / 方式二构建均可）
 2. 在 WorkBuddy 中设置自动化任务：
    - 触发：每天 09:00
    - 动作：执行 `dist\WorkBuddy签到.exe`
@@ -68,14 +70,6 @@ install_task.bat
 ```
 
 注册每天 09:00 自动签到（需保持电脑解锁状态）。
-
-### 构建 exe（可选，用于分发到其他电脑）
-
-```bash
-scripts\build_exe.bat
-```
-
-产物在 `dist/`，其他电脑双击 exe 即用，无需 Python 环境。
 
 ## 项目结构
 
