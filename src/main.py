@@ -34,6 +34,9 @@ import numpy as np
 import asyncio  # 模块级导入：_await_winrt（模块级函数）需要 asyncio，不能只在 _ocr_windows 内 import
 import threading  # notify 非阻塞弹窗需要独立线程兜底
 
+# 接口兜底签到（读取本机登录态直调官方接口，纯标准库，零依赖）
+import api_checkin
+
 # 关闭 PyAutoGUI 防故障安全机制（fail-safe）。
 # 该脚本是无人值守的日常自动化，运行过程中鼠标会经过屏幕角落，
 # 若保留 fail-safe 会在鼠标落到四角时误抛 FailSafeException 中止任务。
@@ -99,6 +102,14 @@ CONFIG = {
 
     # 校准文件（teach 模式生成）
     "calib_file": os.path.join(base_dir(), "data", "calib.json"),
+
+    # 接口兜底签到（GUI 自动化失败时使用）：读取本机登录态直调官方签到接口。
+    # 默认开启——GUI 因界面漂移/OCR 误判/窗口未就绪而放弃时，自动退回接口方式，
+    # 接口幂等（今日已签则跳过），不依赖任何坐标或 OCR，免疫 UI 变化。
+    "api_fallback": True,
+    # 主域名；留空则用 api_checkin.DEFAULT_BASE（copilot.tencent.com），
+    # 失败自动切换备胎域名（codebuddy.cn）。
+    "api_base": "",
 }
 # ===============================================================
 
@@ -544,6 +555,31 @@ def notify_fail(reason="未知原因"):
         f"自动领取未能完成。\n\n时间：{now}\n原因：{reason}\n\n请手动领取，或重新运行 teach.bat 校准坐标。",
         icon_type=16,
     )
+
+
+def api_fallback_dispatch():
+    """GUI 全部放弃后，尝试接口兜底签到。成功（已签/已领）返回 True 并已弹窗通知；
+    跳过（无登录态/接口异常/网络失败）返回 False，调用方应改走 notify_fail。
+    本函数内部已捕获所有异常，绝不抛出，也绝不打印 token。"""
+    if not CONFIG.get("api_fallback", True):
+        log.info("[api兜底] 已关闭（api_fallback=False），跳过接口签到")
+        return False
+    base = CONFIG.get("api_base") or getattr(api_checkin, "DEFAULT_BASE", "")
+    try:
+        res = api_checkin.try_api_fallback(base)
+    except Exception as e:
+        log.exception("[api兜底] 调用异常: %s", e)
+        return False
+    if res == "success":
+        log.info("[api兜底] 接口签到成功 ✅")
+        notify_success()
+        return True
+    if res == "already":
+        log.info("[api兜底] 接口确认今日已签 ✅")
+        notify_already()
+        return True
+    log.warning("[api兜底] 未执行（无有效登录态 / 接口或网络异常），回退 GUI 失败通知")
+    return False
 
 
 # ---------------------- 窗口唤醒/置顶 ----------------------
@@ -1400,15 +1436,18 @@ def main():
                             notify_already()
                             done = True
                     else:
-                        notify_fail("OCR 无法识别签到卡面状态，且无窗口/校准坐标可回退。请运行校准")
+                        if not api_fallback_dispatch():
+                            notify_fail("OCR 无法识别签到卡面状态，且无窗口/校准坐标可回退。请运行校准")
             else:
                 log.error("未识别到领取状态（最后一次 OCR: %r）", last_full)
-                notify_fail("未能确认领取状态（未看到「领取」按钮，也未看到「今日已领」）。请确认客户端处于签到窗口，或重新运行校准")
+                if not api_fallback_dispatch():
+                    notify_fail("未能确认领取状态（未看到「领取」按钮，也未看到「今日已领」）。请确认客户端处于签到窗口，或重新运行校准")
     except Exception as e:
         # 顶层兜底：任何未预期异常都弹窗告知，而不是抛原始 traceback
         # （无控制台 exe 下 traceback 对用户不可见，等于"静默崩溃"）
         log.exception("运行异常: %s", e)
-        notify_fail("运行异常: %s" % e)
+        if not api_fallback_dispatch():
+            notify_fail("运行异常: %s" % e)
     finally:
         if win is not None:
             set_topmost(win, False)
