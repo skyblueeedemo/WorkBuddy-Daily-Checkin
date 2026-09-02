@@ -292,6 +292,20 @@ def grab_roi_px(box):
     return img, (x, y)
 
 
+def _as_float(v, default=0.0):
+    """把 OCR 置信度安全转为 float。
+
+    背景：RapidOCR 部分版本返回的 score 是字符串（如 '0.79'）或 numpy 标量，
+    下游一旦做 `score > x` 比较或 `-score` 取负就会抛
+    `TypeError: bad operand type for unary -: 'str'`，
+    导致整个领取流程中断（2026-09-03 崩溃点：find_claim_button）。
+    统一在此收敛，杜绝这一类错误。"""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
 def ocr_text(img):
     """OCR 主入口：首选 Windows 原生，失败回退 RapidOCR。返回【原 img 空间】坐标。
     调用方拿到后直接加 roi_origin 即为全局屏幕坐标，无需关心内部缩放。"""
@@ -306,7 +320,9 @@ def ocr_text(img):
         def rs(b):
             return [[int(px / scale), int(py / scale)] for (px, py) in b]
         texts = [(rs(b), t, s) for (b, t, s) in texts]
-    return texts
+    # 统一把置信度收敛为 float：RapidOCR 某些版本会返回字符串置信度，
+    # 下游对 score 做取负/数值比较时会抛 TypeError（2026-09-03 实测崩溃）。
+    return [(b, t, _as_float(s)) for (b, t, s) in texts]
 
 
 def save_debug(img, name):
@@ -338,8 +354,9 @@ def find_keyword(texts, keywords, roi_origin):
                 ys = [p[1] for p in box]
                 cx = (min(xs) + max(xs)) / 2 + roi_origin[0]
                 cy = (min(ys) + max(ys)) / 2 + roi_origin[1]
-                if best is None or score > best[3]:
-                    best = (cx, cy, text, score)
+                sc = _as_float(score)
+                if best is None or sc > _as_float(best[3]):
+                    best = (cx, cy, text, sc)
     return best
 
 
@@ -366,7 +383,7 @@ def find_claim_button(texts, roi_origin):
         cy = (min(ys) + max(ys)) / 2 + roi_origin[1]
         # 含「立即」优先（真正的「立即领取」按钮）；纯「领取」兜底（OCR 拆词时）
         prio = 0 if "立即" in t else 1
-        cands.append((prio, -score, cx, cy, text))
+        cands.append((prio, -_as_float(score), cx, cy, text))
     if not cands:
         return None
     # 先按优先级（立即领取 > 纯领取），再按置信度
