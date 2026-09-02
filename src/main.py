@@ -760,6 +760,16 @@ def dismiss_update_popup():
     roi = (0, int(H * 0.60), int(W * 0.70), int(H * 0.40))
     update_kw = ["新版本就绪", "新版本", "版本就绪", "发现新版本"]
     claimed_kw = ["今日已领", "已领取", "今日已领取"]
+    # 签到上下文关键词：加油站抽屉必含其一（每日可领/累计领取/Buddy加油站…）。
+    # 仅当「已领」类词 与 签到上下文 同时出现，才判定为已领卡片——
+    # 否则会把聊天记录里出现的「今日已领」误判成已领取（2026-09-02 实测误判根因：
+    # 扫描 ROI 覆盖整片聊天对话区，裸子串匹配命中聊天里的「今日已领」→ 直接 notify_already 短路）。
+    checkin_ctx = ["每日可领", "累计领取", "Buddy加油站", "签到领积分", "通用积分"]
+
+    def _is_claimed(text):
+        """是否是真实的『已领』签到卡片，而非聊天里的孤立『今日已领』字样。"""
+        return (any(k in text for k in claimed_kw)
+                and any(c in text for c in checkin_ctx))
 
     global _WORKBUDDY_WIN
     win = _WORKBUDDY_WIN
@@ -824,9 +834,10 @@ def dismiss_update_popup():
             return _POPUP_OK
 
         # ---- 优先检查：是否已有「今日已领」签到卡片残留 ----
-        if any(k in full for k in claimed_kw):
-            log.info("左下角检测到『%s』→ 今日已领，无需再走点头像/开菜单流程 ✅",
-                     [k for k in claimed_kw if k in full][0])
+        # 必须「已领」类词 + 签到上下文共现，防止聊天文字误判（见 _is_claimed 注释）
+        if _is_claimed(full):
+            hit = [k for k in claimed_kw if k in full][0]
+            log.info("左下角检测到签到抽屉『%s』→ 今日已领，无需再走点头像/开菜单流程 ✅", hit)
             return _POPUP_ALREADY
 
         # ---- 处理「新版本就绪」遮挡弹窗 ----
@@ -842,7 +853,7 @@ def dismiss_update_popup():
                 click_at(cx, cy)
                 time.sleep(0.9)
                 img2, origin2, _, full2 = _detect()
-                if any(k in full2 for k in claimed_kw):
+                if _is_claimed(full2):
                     log.info("关闭后露出签到卡片 → 今日已领 ✅")
                     return _POPUP_ALREADY
                 # 用模板复核弹窗是否还在（若有模板的话）
@@ -898,7 +909,7 @@ def dismiss_update_popup():
                 time.sleep(0.7)
                 _, _, full2 = _detect()
                 # 关闭后复检：是否变成了「今日已领」
-                if any(k in full2 for k in claimed_kw):
+                if _is_claimed(full2):
                     log.info("关闭弹窗后露出签到卡片 → 今日已领 ✅")
                     return _POPUP_ALREADY
                 if not any(k in full2 for k in update_kw):
@@ -1013,7 +1024,7 @@ def ocr_click_roi(roi, keywords, step_name):
         if found:
             cx, cy, text, score = found
             log.info("[%s] 命中 '%s' 坐标(%.0f,%.0f) 置信度%.2f",
-                     step_name, text, cx, cy, score)
+                     step_name, text, cx, cy, float(score))
             click_at(cx, cy)
             return True
         log.warning("[%s] 第%d次未识别到 %s，重试", step_name, i + 1, keywords)
@@ -1034,7 +1045,7 @@ def ocr_click_px(roi_px, keywords, step_name):
         if found:
             cx, cy, text, score = found
             log.info("[%s] 命中 '%s' (%.0f,%.0f) 置信度%.2f",
-                     step_name, text, cx, cy, score)
+                     step_name, text, cx, cy, float(score))
             click_at(cx, cy)
             return True
         log.warning("[%s] 第%d次未识别到 %s，重试", step_name, i + 1, keywords)
@@ -1180,26 +1191,31 @@ def main():
             click_at(ax, ay)
             time.sleep(1.0)
 
-        # Step2: 点击 Buddy 加油站
-        if have_calib and win is not None:
-            mx = win.left + calib["menu_dx_left"]
-            my = win.bottom - calib["menu_dy_bottom"]
-            log.info("点击 Buddy 加油站: (%.0f, %.0f)", mx, my)
-            click_at(mx, my)
-        else:
-            # 无校准：优先在「窗口相对」左侧栏 ROI 内 OCR（与窗口是否最大化、是否在屏幕左侧无关）；
-            # 拿不到窗口时才退化为屏幕比例 ROI。
-            if win is not None:
-                side_roi = (win.left,
-                            win.top + int(win.height * 0.40),
-                            max(200, int(win.width * 0.25)),
-                            int(win.height * 0.55))
-                ok = ocr_click_px(side_roi,
-                                  ["Buddy 加油站", "加油站", "签到领积分"], "Buddy加油站")
-            else:
-                ok = ocr_click_roi(CONFIG["menu_roi"],
+        # Step2: 点击 Buddy 加油站 —— 始终优先 OCR 锚定，calib 仅作回退
+        # 根因（2026-09-02 失败）：旧逻辑有 calib 时直接用存死偏移 menu_dx_left/menu_dy_bottom，
+        #   WorkBuddy 菜单新增一行后偏移失效 → 点中菜单间隙 → 触发系统浏览器打开营销页。
+        # 修复：无论有没有 calib，都先对左侧栏 ROI 做 OCR 找 "Buddy 加油站" 文字并点其质心；
+        #   OCR 命中即用（天然免疫菜单布局漂移）；OCR 全重试失败才回退 calib 坐标（若有）。
+        clicked = False
+        if win is not None:
+            side_roi = (win.left,
+                        win.top + int(win.height * 0.40),
+                        max(200, int(win.width * 0.25)),
+                        int(win.height * 0.55))
+            clicked = ocr_click_px(side_roi,
                                    ["Buddy 加油站", "加油站", "签到领积分"], "Buddy加油站")
-            if not ok:
+        else:
+            clicked = ocr_click_roi(CONFIG["menu_roi"],
+                                   ["Buddy 加油站", "加油站", "签到领积分"], "Buddy加油站")
+        if not clicked:
+            # OCR 兜底失败 → 回退校准坐标（若有）；否则判定找不到入口
+            if win is not None and calib and "menu_dx_left" in calib:
+                mx = win.left + calib["menu_dx_left"]
+                my = win.bottom - calib["menu_dy_bottom"]
+                log.warning("OCR 未命中加油站，回退校准坐标 (%.0f, %.0f)", mx, my)
+                click_at(mx, my)
+                clicked = True
+            else:
                 if CONFIG.get("debug"):
                     if win is not None:
                         img, _ = grab_roi_px((win.left, win.top, win.width, win.height))
@@ -1225,6 +1241,10 @@ def main():
         # 卡面佐证：命中说明签到窗口确实打开了，此时若既无"今日已领"也无"领取"按钮，
         # 高概率是 OCR 把"今日已领"漏读了（已领状态本就没有"领取"按钮）。
         sign_window_kw = ["每日可领", "Buddy加油站", "通用积分", "签到", "连登", "积分余额"]
+        # 抽屉专属上下文：仅签到抽屉含这些词（每日可领/累计领取/Buddy加油站…）。
+        # 状态 A 的「已领」判定必须与之共现，防止聊天里的"已领/今日已领"误判
+        # （与入口 _is_claimed 同款修复：整窗 OCR 含聊天区，裸子串会命中聊天文字）。
+        drawer_ctx = ["每日可领", "累计领取", "Buddy加油站", "通用积分", "连登"]
         done = False
         last_full = ""
         already_suspect = 0
@@ -1257,8 +1277,10 @@ def main():
                 time.sleep(0.6)  # OCR 对签到卡面常读不出文字，缩短等待避免拖慢（命中已领靠后续保守兜底）
                 continue
 
-            # 状态 A：今日已领（确定）
-            if any(k.replace(" ", "") in full_norm for k in already_kw):
+            # 状态 A：今日已领（确定）—— 必须「已领」类词 + 抽屉上下文共现，
+            # 防止聊天里的"已领/今日已领"误判（同入口 _is_claimed 修复）。
+            if (any(k.replace(" ", "") in full_norm for k in already_kw)
+                    and any(c in full_norm for c in drawer_ctx)):
                 log.info("识别到「今日已领」→ 今日已领，无需重复操作 ✅")
                 notify_already()
                 done = True
