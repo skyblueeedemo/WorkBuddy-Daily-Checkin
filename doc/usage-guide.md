@@ -83,7 +83,11 @@ teach.bat        # 带控制台，按提示操作
 | `sign_roi` | 回退模式签到 ROI（x,y,w,h 百分比） | `(0.32, 0.30, 0.36, 0.44)` |
 | `action_delay` | 点击后间隔（秒） | `0.4` |
 | `retries` | 识别失败重试次数 | `3` |
+| `api_fallback` | 是否启用接口兜底签到（GUI 放弃时直调官方接口）；设 `False` 则完全走 GUI | `True` |
+| `api_base` | 接口兜底主域名；留空用 `copilot.tencent.com`，失败自动切 `www.codebuddy.cn` | `""` |
 | `debug` | 截图 ROI + 打印 OCR 结果到 `debug/` | `True` |
+
+> 接口兜底详见 [README「接口兜底签到」](../README.md#接口兜底签到gui-放弃时的最后防线)。它默认开启，GUI 正常走完时不会发任何网络请求；token 只在本机读取、只经 HTTPS 发往官方域名，不写入日志。
 
 找 WorkBuddy 路径：开始菜单右键 → 更多 → 打开文件位置 → 右键快捷方式 → 属性 → 目标。
 
@@ -166,5 +170,5 @@ WorkBuddy 自己养自己 —— 利用 WorkBuddy 内置的自动化功能，定
 - 脚本会**真实操控鼠标点击**，运行时不要碰鼠标键盘。
 - 本脚本为无人值守自动化，已关闭 pyautogui 防故障安全（fail-safe）——正常不影响，如遇异常可看 `checkin.log`。
 - UI 布局随版本更新可能变化；若某天点偏，重跑 `teach.bat` 校准即可。
-- OCR 全本地推理，不上传任何数据。
+- OCR 全本地推理，不上传任何数据；**唯一的网络请求**来自接口兜底（默认开启，仅在 GUI 放弃时触发，只发往 `copilot.tencent.com` / `www.codebuddy.cn`，可设 `api_fallback=False` 关闭）。
 - 积分需手动领取、不自动到账——本脚本解决"忘记领"。
