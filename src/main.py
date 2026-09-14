@@ -270,6 +270,25 @@ def pct_to_px(box):
     return int(x * W), int(y * H), int(w * W), int(h * H)
 
 
+def _imagegrab_retry(bbox, retries=4, delay=0.8):
+    """带重试的取屏。
+
+    背景：清晨 06:00 调度时屏幕可能尚未完全唤醒 / 处于锁屏临界状态，
+    PIL ImageGrab 会抛 `OSError: screen grab failed`，直接中断 GUI 流程、
+    退化到接口兜底（2026-09-08、2026-09-15 两次均发生在 click_avatar 阶段）。
+    这类失败多为瞬时，短暂等待后重试通常即可取到画面。
+    """
+    last = None
+    for i in range(retries):
+        try:
+            return ImageGrab.grab(bbox=bbox)
+        except OSError as e:
+            last = e
+            logging.warning("取屏失败(%d/%d): %s，%.1fs 后重试", i + 1, retries, e, delay)
+            time.sleep(delay)
+    raise last
+
+
 def grab_roi(box):
     x, y, w, h = pct_to_px(box)
     x, y = max(0, x), max(0, y)
@@ -277,7 +296,7 @@ def grab_roi(box):
     sw, sh = pyautogui.size()
     w = max(1, min(x + w, sw) - x)
     h = max(1, min(y + h, sh) - y)
-    img = ImageGrab.grab(bbox=(x, y, x + w, y + h))
+    img = _imagegrab_retry((x, y, x + w, y + h))
     return img, (x, y)
 
 
@@ -288,7 +307,7 @@ def grab_roi_px(box):
     sw, sh = pyautogui.size()
     w = max(1, min(x + w, sw) - x)
     h = max(1, min(y + h, sh) - y)
-    img = ImageGrab.grab(bbox=(x, y, x + w, y + h))
+    img = _imagegrab_retry((x, y, x + w, y + h))
     return img, (x, y)
 
 
@@ -461,7 +480,7 @@ def _card_changed(img_before, img_after, frac_threshold=0.003):
 def _capture_template(cx, cy, half=30):
     """截取以 (cx,cy) 为中心 half*2 见方的区域，用作「关闭按钮 ×」的匹配模板。"""
     x0 = max(0, int(cx - half)); y0 = max(0, int(cy - half))
-    return ImageGrab.grab(bbox=(x0, y0, x0 + 2 * half, y0 + 2 * half))
+    return _imagegrab_retry((x0, y0, x0 + 2 * half, y0 + 2 * half))
 
 
 def _match_template_region(img_gray, tpl_gray, x0, y0, x1, y1, threshold=0.5):
