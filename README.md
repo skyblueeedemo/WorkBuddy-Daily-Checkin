@@ -124,6 +124,41 @@ GUI 自动化终究依赖界面：菜单项增减、DPI 变化、弹窗遮挡、
 - 日志仅记录结果（签到成功 +N 分 / 今日已签 / 跳过原因），不记录 token 与 uid
 - 关掉 `api_fallback` 后，程序回到零网络请求状态
 
+## 派猫猫旅行（接口模式，额外纯接口能力）
+
+成长计划里的「派猫猫旅行 / 派 Buddy 去旅行」：把 Buddy 派出去，1~4 小时后回来领 5~10 积分。**每天最多派遣 1 次**（接口 `daily_limit_reached` 为权威）。它和签到共用同一份本机登录态与 Bearer 鉴权，但**域名/路径不同、且是状态机 + 轮询**，比签到更适合作后台定时巡检——不依赖屏幕唤醒，规避清晨锁屏 `screen grab failed` 的坑。
+
+**接口族**（域名 `www.workbuddy.cn`，无 `/v2` 前缀；本机 Bearer token 直连已验证 HTTP 200）：
+
+| 用途 | 方法 | 路径 |
+|---|---|---|
+| 查状态（只读） | GET | `/activity/growth/buddy/travel/status` |
+| 派出旅行 | POST | `/activity/growth/buddy/travel/depart` body `{"location_id": N}` |
+| 领取积分 | POST | `/activity/growth/buddy/travel/claim` body `{}` |
+
+**状态机**（服务端 `state` 为权威，脚本幂等、可高频轮询）：
+
+```
+idle + !daily_limit_reached ──depart──→ traveling ──(1~4h)──→ arrived ──claim──→ 领 5~10 分 ──→ idle
+idle + daily_limit_reached  ───────────────────────────────────────────────────→ 今日收工
+```
+
+**用法**（模块 `src/api_travel.py`，CLI 在 skill 的 `scripts/travel.py`）：
+
+```bash
+# 只读查状态
+python travel.py status
+# 巡检一次（auto：按 state 自动 depart / claim / 跳过）
+python travel.py
+# 强制派 / 强制领（调试）
+python travel.py depart [N]
+python travel.py claim
+```
+
+**接入自动化**：建一个每天多个时间点（如 08:00 / 10:00 / 12:00 / 14:00 / 16:00 / 18:00 / 20:00 / 22:00）运行的 recurring 任务，每次执行 `python travel.py`（auto）。早晨 `idle` 自动派出，后续巡检点 `arrived` 自动领奖，`traveling` 自动跳过——全自动、不用记时间。
+
+> 旅行接口同样是非公开内部接口（归腾讯所有，可能变更/下线），token 不落地，仅供个人学习自用，与签到共用同一份免责声明。
+
 ## 执行失败怎么办
 
 如果某天 `WorkBuddy签到.exe` 因弹窗遮挡、OCR 偶发异常等原因失败，程序内部已有三层兜底，逐级退让：
