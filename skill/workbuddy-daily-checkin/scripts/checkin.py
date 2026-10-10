@@ -5,6 +5,7 @@
 ----
     python checkin.py            # 只读查询（默认，安全，绝不签到）
     python checkin.py --do       # 执行签到（幂等：今日已签自动跳过）
+    python checkin.py --doctor   # 凭据链路自检（不输出任何 token 内容）
 
 退出码
 ------
@@ -13,6 +14,13 @@
     2  无有效登录态
     3  接口/网络异常
     4  签到失败
+
+凭据来源
+--------
+兼容两种登录态格式（由 src/wb_credential.py 处理）：
+  - plain：旧版客户端，accessToken 为明文 JWT；
+  - sym-v1 ：WorkBuddy 5.6.2+ 起 accessToken 为 AES-256-GCM 加密信封，
+             借 WorkBuddy 自带 Electron 运行时在子进程内就地解密，明文零落盘。
 
 实现复用安装包/仓库里的 src/api_checkin.py（单一来源，避免两份实现漂移）。
 按以下顺序查找该模块，找到第一个含 api_checkin.py 的目录即用：
@@ -44,23 +52,30 @@ def _candidate_srcs():
     return cands
 
 
-def _load_module():
+def _load_module(name="api_checkin"):
     tried = _candidate_srcs()
     for src in tried:
-        if os.path.isfile(os.path.join(src, "api_checkin.py")):
-            sys.path.insert(0, src)
-            import api_checkin
-
-            return api_checkin
+        if os.path.isfile(os.path.join(src, name + ".py")):
+            if src not in sys.path:
+                sys.path.insert(0, src)
+            return __import__(name)
     sys.stderr.write(
-        "找不到签到模块 api_checkin.py，已尝试：\n  %s\n"
-        "请设置环境变量 WB_CHECKIN_SRC（或 WB_CHECKIN_HOME）指向包含 src/api_checkin.py 的目录。\n"
-        % "\n  ".join(tried)
+        "找不到签到模块 %s.py，已尝试：\n  %s\n"
+        "请设置环境变量 WB_CHECKIN_SRC（或 WB_CHECKIN_HOME）指向包含 src/%s.py 的目录。\n"
+        % (name, "\n  ".join(tried), name)
     )
     raise SystemExit(2)
 
 
 def main(argv):
+    if "--doctor" in argv:
+        # 凭据链路自检：只输出环境与格式诊断，绝不输出 token
+        import json
+        cred = _load_module("wb_credential")
+        info = cred.doctor()
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+        return 0 if not info.get("needs_attention") else 2
+
     do = "--do" in argv
     api = _load_module()
 

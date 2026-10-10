@@ -34,8 +34,10 @@ import numpy as np
 import asyncio  # 模块级导入：_await_winrt（模块级函数）需要 asyncio，不能只在 _ocr_windows 内 import
 import threading  # notify 非阻塞弹窗需要独立线程兜底
 
-# 接口兜底签到（读取本机登录态直调官方接口，纯标准库，零依赖）
+# 接口兜底签到（纯标准库，零依赖）。凭据来源见 wb_credential：
+# 兼容旧版明文登录态与 5.6.2+ AES-256-GCM 信封（借 Electron 运行时子进程就地解密）。
 import api_checkin
+import wb_credential
 
 # 关闭 PyAutoGUI 防故障安全机制（fail-safe）。
 # 该脚本是无人值守的日常自动化，运行过程中鼠标会经过屏幕角落，
@@ -1491,7 +1493,12 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] == "teach":
+    _argv = sys.argv[1] if len(sys.argv) > 1 else ""
+    if _argv == "teach":
         teach()
+    elif _argv == "doctor":
+        # 凭据链路自检：只输出环境与格式诊断，绝不输出任何 token 内容
+        import json as _json
+        print(_json.dumps(wb_credential.doctor(), ensure_ascii=False, indent=2))
     else:
         main()

@@ -97,17 +97,17 @@ GUI 自动化终究依赖界面：菜单项增减、DPI 变化、弹窗遮挡、
 
 **流程**
 
-1. 读取本机 WorkBuddy 客户端的登录态文件，取出 `accessToken`
+1. 取得登录态凭据 `accessToken` + `uid`（`src/wb_credential.py`，见下节）
    （`%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\workbuddy-desktop.info`）
 2. 查状态：`POST /v2/billing/meter/checkin-activity-status`
 3. 仅当今日未签时调用：`POST /v2/billing/meter/daily-checkin`（接口幂等，不会重复领）
-4. 主域 `copilot.tencent.com` 不通时自动切换备域 `www.codebuddy.cn`
+4. 主域 `copilot.tencent.com` 不通时自动切换备域 `www.codebuddy.cn` → `www.workbuddy.cn`
 
 **触发时机**：只在 GUI 流程确认放弃时触发（找不到加油站入口 / 找不到领取按钮 / 状态判定失败 / 顶层异常），默认开启。GUI 正常走完时全程不会发任何网络请求。
 
 |  | GUI 主流程 | 接口兜底 |
 |---|---|---|
-| 依赖 | 窗口、坐标、OCR、屏幕未被占用 | 仅需本机登录态 + 网络 |
+| 依赖 | 窗口、坐标、OCR、屏幕未被占用 | 仅需本机登录态 + WorkBuddy 客户端在运行 + 网络 |
 | 优点 | 完全模拟真人，不触碰账号接口 | 免疫界面改版，快且稳 |
 | 风险 | 界面漂移 / 弹窗遮挡会失败 | 调用的是非公开内部接口，可能变更或下线 |
 
@@ -118,11 +118,44 @@ GUI 自动化终究依赖界面：菜单项增减、DPI 变化、弹窗遮挡、
 | `api_fallback` | 是否启用接口兜底；设 `False` 则完全走 GUI | `True` |
 | `api_base` | 主域名；留空则用 `copilot.tencent.com` | `""` |
 
+**自检**：排查凭据链路时跑 `WorkBuddy签到.exe doctor`（或源码 `python src/main.py doctor`），
+输出只含运行时路径、凭据格式、到期时间、是否需要人工介入，**不含任何 token 内容**。
+
+### 凭据怎么读：兼容 5.6.2 的字段加密
+
+WorkBuddy 5.6.2 起，登录态里的 `auth.accessToken` / `auth.refreshToken` /
+`account.nickname` / `account.phoneNumber` 四项从**明文**换成了 **AES-256-GCM 加密信封**：
+
+```json
+{ "$wbEncrypted": 1, "envelope": "<base64>" }
+```
+
+所以「读文件拿 token」的老办法在 5.6.2 之后必然失效。本项目的做法是**不去拿密钥，而是借持有密钥的进程干活**：
+
+- 把 WorkBuddy 自带的 Electron 运行时当作普通 Node 解释器（`ELECTRON_RUN_AS_NODE=1`）拉起子进程；
+- 子进程内调用客户端自己注册的原生模块读出密钥派生值，按客户端同款规则就地解密；
+- 明文仅通过 stdout 管道交回父进程，**不落盘、不打印、不进日志**；密钥用完即清零，进程一退即消失。
+
+```
+登录态信封  ──┐
+              ├─→ 子进程（Electron 运行时，原生模块 → 派生密钥 → AES-256-GCM + AAD 解密）─→ stdout ─→ 父进程 ─→ HTTPS 请求
+密钥（仅内存）─┘                                          ↑ 校验 keyId 不匹配即拒绝解密
+```
+
+派生与校验（`keyId` 与 `~/.workbuddy/keyblob` 中的 `protectorKeyId` 一致，实测交叉验证）：
+
+```
+protectorKey   = SHA256(atRestSecretKey)
+protectorKeyId = SHA256(protectorKey).hex[:16]     # 必须等于 envelope.keyId，否则拒绝解密
+```
+
 **安全边界**
 
 - token 只在本机读取，只经 HTTPS 发往上述官方域名，**不写入日志、不落盘、不外传**
+- 解密脚本经 stdin 传入子进程，磁盘上不留任何脚本或密钥文件
 - 日志仅记录结果（签到成功 +N 分 / 今日已签 / 跳过原因），不记录 token 与 uid
 - 关掉 `api_fallback` 后，程序回到零网络请求状态
+- 走的是客户端自己的读态路径，**不是绕过加密**：客户端还能正常登录，这条路就成立
 
 ## 派猫猫旅行（接口模式，额外纯接口能力）
 
@@ -179,10 +212,14 @@ python travel.py claim
 WorkBuddy-Daily-Checkin/
 ├── src/                        # 源码
 │   ├── main.py                 #   核心逻辑（GUI 自动化主流程）
+│   ├── wb_credential.py        #   登录态凭据读取（明文 + 5.6.2+ AES-GCM 信封）
 │   ├── api_checkin.py          #   接口兜底签到（GUI 放弃时直调官方接口）
+│   ├── api_travel.py           #   派猫猫旅行（纯接口状态机）
 │   └── teach_launcher.py       #   校准入口
 ├── scripts/
-│   └── build_exe.bat           # 打包 exe
+│   ├── build_exe.bat           # 打包 exe
+│   ├── WorkBuddy签到.spec      # 签到 exe 打包配置（含新模块 hiddenimports）
+│   └── WorkBuddy校准.spec      # 校准 exe 打包配置
 ├── doc/
 │   ├── usage-guide.md          # 详细使用指南
 │   └── imgs/                   # README 配图
@@ -223,17 +260,22 @@ WorkBuddy-Daily-Checkin/
 | winrt | Windows 原生 OCR（首选） |
 | rapidocr-onnxruntime | OCR 兜底（可选） |
 
-接口兜底（`src/api_checkin.py`）**零第三方依赖**，只用 Python 标准库（`urllib` / `json` / `base64`）。
+接口兜底（`src/api_checkin.py`、`src/wb_credential.py`）**零第三方依赖**，
+只用 Python 标准库（`urllib` / `json` / `subprocess` / `winreg`）。解密所需的 Electron 运行时直接借用 WorkBuddy 客户端自带的，无需额外安装。
 
 ## 第三方来源与免责声明
 
-`src/api_checkin.py` 的**接口调用思路**——登录态文件位置、两个签到接口路径、请求头构造方式——参考自社区开源项目 [codeLong1024/workbuddy-checkin](https://github.com/codeLong1024/workbuddy-checkin)（MIT License，作者 codeLong1024）。本项目在其思路上按自身需要重写实现（幂等判定、双域名回退、重试策略、与 GUI 流程的衔接），未直接复制其源码，在此致谢。
+`src/api_checkin.py` 的**接口调用思路**——登录态文件位置、两个签到接口路径、请求头构造方式——参考自社区开源项目 [codeLong1024/workbuddy-checkin](https://github.com/codeLong1024/workbuddy-checkin)（MIT License，作者 codeLong1024）。本项目在其思路上按自身需要重写实现（幂等判定、多域名回退、重试策略、与 GUI 流程的衔接），未直接复制其源码，在此致谢。
+
+`src/wb_credential.py` 的**兼容思路**（借 Electron 运行时在子进程内就地解密 5.6.2+ 的字段加密信封）参考自社区文章《WorkBuddy 升级了之后，自动签到断了？》（AI经纬线，2026-09-28）及其提到的开源项目 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin)（MIT License）。本项目**未直接复制其源码**：`doctor` 自检、多域名回退、stdin 传脚本（零落盘）、keyId 强校验、短缓存、与 GUI 主流程的衔接均为自行实现；AES-GCM 的 AAD 构造规则与密钥派生规则由本项目从客户端 `app.asar` 实测还原并交叉验证（派生 keyId 与 `~/.workbuddy/keyblob` 中的 `protectorKeyId` 一致）。
 
 - **非官方工具**：所调用的是 WorkBuddy 客户端内部接口，归腾讯公司所有，可能随时变更或下线；本项目与腾讯公司无任何隶属、授权或合作关系。
 - **仅供个人学习自用**：禁止商业用途；使用前请自行评估并遵守相关服务条款与法律法规，风险由使用者承担。
 - **按现状提供**（AS-IS），不提供任何明示或默示的担保。
 
 > 若你不希望调用非公开接口：把 `CONFIG` 里的 `api_fallback` 设为 `False` 即可完全关闭，程序退回纯 GUI 流程（代价是 GUI 失败那天需要人工补领）。
+>
+> 若客户端未来变更加密方案（`doctor` 会报 `DECRYPT_FAILED` / `KEY_UNAVAILABLE` / `SUITE_UNSUPPORTED`），**兜底会如实报错而不是谎报成功**，此时需等待上游适配；GUI 主流程不受影响。
 
 ## 更多
 

@@ -48,7 +48,16 @@ python "<skill 目录>/scripts/setup.py" --dir "%USERPROFILE%\WorkBuddy-Daily-Ch
 ### Step 4 · 验证登录态
 
 跑只读查询（见下方命令），能返回 `ALREADY` / `NOT_CHECKED_IN` 即说明本机登录态可用、接口通。
-返回 `NO_AUTH` 说明 WorkBuddy 客户端没登录。
+返回 `NO_AUTH` 说明凭据没取到。先跑自检定位原因：
+
+```bash
+python "<skill 目录>/scripts/checkin.py" --doctor
+```
+
+`credential_format` 会显示 `plain`（旧版明文）或 `sym-v1`（5.6.2+ AES-GCM 信封，
+脚本借 WorkBuddy 自带 Electron 运行时在子进程内就地解密，明文零落盘）。
+`reason` 非 `ok` 时按 `src/wb_credential.py` 的错误码排查：`RUNTIME_NOT_FOUND`
+（没装/装歪了 WorkBuddy）、`KEY_UNAVAILABLE`（客户端主进程没运行）、`TOKEN_EXPIRED`（需重新登录）。
 
 ### Step 5 · 建每日自动化
 
@@ -140,7 +149,8 @@ python "<skill 目录>/scripts/checkin.py" --do
 
 - **查询随时可做**；签到会真实领取积分（幂等，不会重复领）
 - 绝不在输出、日志、报告里打印 token / uid —— 脚本已保证，你也不要去读登录态文件
-- 网络请求只发往 `copilot.tencent.com`（备域 `www.codebuddy.cn`），HTTPS
+- 5.6.2+ 的加密登录态**不要自己去解密**：交给脚本（`wb_credential.py` 借客户端运行时子进程解密，密钥不落盘）。你只需看 `--doctor` 的结论
+- 网络请求只发往 `copilot.tencent.com`（备域 `www.codebuddy.cn` → `www.workbuddy.cn`），HTTPS
 - 接口是客户端内部非公开接口，可能变更；不想用就只走 exe（exe 内置开关 `api_fallback`）
 - `setup.py` 只从官方 release 下载，解压前校验压缩包内路径（拒绝 `..` 越权），不执行包内任何文件
 
@@ -152,6 +162,12 @@ python "<skill 目录>/scripts/checkin.py" --do
 - **OCR 置信度可能是字符串**：下游对 `score` 做数值运算会崩（`bad operand type for unary -: 'str'`）。新写 OCR 代码一律先 `float(score)`。
 - **像素复核阈值**：点击「立即领取」后抽屉区域强变化像素占比 > 0.003 视为成功。
 - **点偏会打开浏览器**：坐标落在菜单空隙时，点击会穿透到后台触发帮助与反馈跳转。
+- **5.6.2 起 `NO_AUTH` 大概率不是「没登录」**：旧版读文件拿明文 token 的办法已失效，
+  客户端改成 AES-256-GCM 信封。本项目已适配（借 Electron 运行时子进程解密）；
+  若仍报 `NO_AUTH`，跑 `--doctor` 看 `reason`，别急着让用户重新登录。
+- **GUI 认不出「今日已领」不等于失败**：新版弹窗/浮层会污染 ROI 的 OCR，
+  此时 GUI 会主动降级到接口兜底，日志出现 `[凭据] 就地解密成功` +
+  `[api兜底] 接口确认今日已签 ✅` 即为**成功**，退出码 0。
 
 ## 手动恢复（第 ⑤ 步）
 

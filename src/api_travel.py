@@ -18,7 +18,8 @@
   arrived                      -> claim   （领 5~10 积分）
   idle  + daily_limit_reached  -> 今日已派满，收工
 
-来源与署名 / 安全铁律：同 api_checkin.py。token 仅本机读取、仅经 HTTPS 发往官方域名，
+来源与署名 / 安全铁律：同 api_checkin.py。凭据由 wb_credential 提供（明文与
+5.6.2+ AES-256-GCM 信封双格式通吃），token 仅本机读取、仅经 HTTPS 发往官方域名，
 绝不打印/记录/外传 token、uid 或其子串。接口为非公开内部接口，归腾讯所有，可能变更/下线。
 """
 import json
